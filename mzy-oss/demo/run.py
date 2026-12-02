@@ -121,7 +121,9 @@ def main():
     global KERNEL, AXIS, T0
     T0 = time.monotonic()
     KERNEL = ClockKernel(DATA)
-    AXIS = InternalAxis(DATA, KERNEL)
+    # 封条密钥：显式注入优先；演示未注入则用一次性随机键（演示键非信任根，生产密钥走 XW_AXIS_HMAC_KEY）
+    demo_key = os.environ.get("XW_AXIS_HMAC_KEY") or os.urandom(32)
+    AXIS = InternalAxis(DATA, KERNEL, key=demo_key)
 
     print("========== mzy-oss 最小实例演示 ==========")
     print(f"数据目录: {os.path.relpath(DATA, PKG)}/（跑完不删）\n")

@@ -27,6 +27,27 @@ def _digest(payload: str, key: bytes) -> str:
     return hmac.new(key, payload.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+# ---- 信任根：HMAC 密钥只走部署方注入（环境变量），不落仓、无默认 ----
+HMAC_KEY_ENV = "XW_AXIS_HMAC_KEY"
+EXAMPLE_KEY = b"CHANGE-ME-example-key"  # 占位形，命中即拒（不作信任根）
+
+
+def _resolve_key(key) -> bytes:
+    """密钥解析（fail loudly）：显式传入 > 环境变量注入；空键/占位示例键一律拒收。"""
+    if key is None:
+        key = os.environ.get(HMAC_KEY_ENV)
+    if key is None:
+        raise RuntimeError(
+            f"HMAC 密钥缺失：请经环境变量 {HMAC_KEY_ENV} 注入部署密钥"
+            "（密钥不落仓、不写死代码；缺密钥不建仓）")
+    if isinstance(key, str):
+        key = key.encode("utf-8")
+    if not key or key == EXAMPLE_KEY:
+        raise RuntimeError(
+            "HMAC 密钥为空键或占位示例键，拒收——请注入真实部署密钥（占位键不作信任根）")
+    return key
+
+
 class AxisStore:
     """
     轴数据仓（正本）。只追加不乱改：
@@ -34,14 +55,14 @@ class AxisStore:
     - metabolism.jsonl  代谢留痕（沉淀/遗忘/归档逐条留判据）
     - active/        活跃区（可代谢的临时件、常取卡）
     - archive/       档案库（长存正本，不参与遗忘）
-    - digest.hmac    完整性摘要（外部绕程序直改轴文件 → 校验失败即暴露）
+    - digest.hmac    完整性封条（外部绕程序直改/删除/新增轴文件 → 校验失败即暴露；
+                     缺封条=不可信；密钥只走部署方注入，占位示例键拒收）
     """
 
-    def __init__(self, data_dir,
-                 key=b"CHANGE-ME-example-key"):
-        # 示例占位密钥，生产部署请换成自己的密钥
+    def __init__(self, data_dir, key=None):
+        # 信任根：key=None 时经环境变量 XW_AXIS_HMAC_KEY 注入；空键/占位示例键拒收
         self.data_dir = data_dir
-        self.key = key
+        self.key = _resolve_key(key)
         self.active_dir = os.path.join(data_dir, "active")
         self.archive_dir = os.path.join(data_dir, "archive")
         self.events_path = os.path.join(data_dir, "events.jsonl")
@@ -74,26 +95,40 @@ class AxisStore:
         return total
 
     # ---- 完整性封条（只追加 + sha 链的落地手段） ----
-    def _reseal(self):
+    # 封条覆盖面＝全部轴数据对象：events.jsonl + metabolism.jsonl + active/ + archive/
+    # （逐件按相对路径+内容哈希入账——改内容、删件、添件、换名都会让封条失配）。
+    def _payload_hash(self) -> str:
         h = hashlib.sha256()
         for path in (self.events_path, self.meta_path):
             if os.path.exists(path):
+                h.update(os.path.basename(path).encode("utf-8") + b"\0")
                 with open(path, "rb") as f:
                     h.update(f.read())
+                h.update(b"\0")
+        for root in (self.active_dir, self.archive_dir):
+            for fn in sorted(os.listdir(root)):
+                p = os.path.join(root, fn)
+                if os.path.isfile(p):
+                    rel = os.path.relpath(p, self.data_dir).replace(os.sep, "/")
+                    h.update(rel.encode("utf-8") + b"\0")
+                    with open(p, "rb") as f:
+                        h.update(f.read())
+                    h.update(b"\0")
+        return h.hexdigest()
+
+    def _reseal(self):
         with open(self.digest_path, "w", encoding="utf-8") as f:
-            f.write(_digest(h.hexdigest(), self.key))
+            f.write(_digest(self._payload_hash(), self.key))
 
     def verify_seal(self) -> bool:
+        # 缺封条/空封条＝不可信（fail loudly，不再放行）
         if not os.path.exists(self.digest_path):
-            return True  # 尚未封过
-        h = hashlib.sha256()
-        for path in (self.events_path, self.meta_path):
-            if os.path.exists(path):
-                with open(path, "rb") as f:
-                    h.update(f.read())
+            return False
         with open(self.digest_path, encoding="utf-8") as f:
             saved = f.read().strip()
-        return hmac.compare_digest(saved, _digest(h.hexdigest(), self.key))
+        if not saved:
+            return False
+        return hmac.compare_digest(saved, _digest(self._payload_hash(), self.key))
 
 
 class InternalAxis:
@@ -111,8 +146,8 @@ class InternalAxis:
         "ttl_seconds": 60 * 60,  # 临时件超 1 小时未沉淀即视过期噪音
     }
 
-    def __init__(self, data_dir, clock: ClockKernel):
-        self.store = AxisStore(data_dir)
+    def __init__(self, data_dir, clock: ClockKernel, key=None):
+        self.store = AxisStore(data_dir, key=key)
         self.clock = clock
         self._events_open = 0  # 在办事件计数（活物律「会变大」的源）
 
