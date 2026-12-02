@@ -2,6 +2,7 @@
 """逐刺回归测试：只用标准库，所有数据都在临时目录内真跑。"""
 
 import json
+import importlib.util
 import os
 import subprocess
 import sys
@@ -113,6 +114,44 @@ def test_a4_install_manifest_and_postinstall_check():
                    if not os.path.exists(os.path.join(target, name))]
         if missing:
             raise AssertionError(f"installed package is missing required files: {missing}")
+
+
+def test_b1_event_log_returns_extension_fields():
+    spec = importlib.util.spec_from_file_location(
+        "demo_run_regression", os.path.join(ROOT, "demo", "run.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    class FakeAxis:
+        def ingest(self, content, source, status):
+            return {
+                "ts": "2026-12-03T08:00:00+0800",
+                "source": source,
+                "status": status,
+                "content": content,
+                "sha": "abc123abc123",
+            }
+
+    module.AXIS = FakeAxis()
+    card = module.xw_event_log(
+        "body", source="demo", status="已完成",
+        event_id="evt-1", tags=["alpha", "beta"],
+        content_sha256="full-content-digest", note={"kept": True})
+    expected = {
+        "event_id": "evt-1",
+        "tags": ["alpha", "beta"],
+        "content_sha256": "full-content-digest",
+        "note": {"kept": True},
+    }
+    for name, value in expected.items():
+        if card.get(name) != value:
+            raise AssertionError(f"extension field {name} was not returned faithfully")
+
+    rejected = module.xw_event_log(
+        "body", source="demo", status="已完成",
+        metadata={"occurred_at": "2026-12-03T08:00:00+0800"})
+    if rejected.get("error") != "time_field_rejected":
+        raise AssertionError("caller time alias must be explicitly rejected")
 
 
 def _run_selected():

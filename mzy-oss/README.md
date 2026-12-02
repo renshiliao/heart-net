@@ -74,7 +74,7 @@ XW_AXIS_HMAC_KEY=$(cat /etc/mzy-oss/hmac.key) MZY_OSS_DATA=./data/axis python3 l
 |---|---|---|---|
 | `xw_search(query, top_k=5)` | `query` 关键词（支持多词）；`top_k` 上限 | 命中列表 `[{id, title, trigger, snippet}]` | 无命中**显式返回空列表 +「无卡」**，零空手 |
 | `xw_card_get(id)` | `id` 卡号 | 整卡（15 字段） | 不存在显式 `{"error": "not_found", "id": ...}` |
-| `xw_event_log(content, source, status)` | 事件内容 / 来源 / 状态 | 事件卡 `{ts, time_source, source, status, content, sha}` | 调用方传入的时间字段（含嵌套）**一律递归拒收**，错误语义 `time_field_rejected` |
+| `xw_event_log(content, source, status, **extra)` | 事件内容 / 来源 / 状态 / 非时间扩展字段 | 事件卡基础六字段＋扩展字段原样回传 | 调用方时间字段及其同义键（含嵌套）**一律递归拒收**，错误语义 `time_field_rejected` |
 | `xw_status()` | 无 | `{events, cards, integrity_ok, runtime_sec}` | 运行状态错误原样显式呈现；本接口不提供权威时间 |
 | `xw_time()` | 无 | `{now_iso, now_human, time_source}`，`now_iso`/`now_human` 带星期几 | 不接受调用方时间参数；时间来源恒为 `server` |
 
@@ -120,7 +120,7 @@ XW_AXIS_HMAC_KEY=$(cat /etc/mzy-oss/hmac.key) MZY_OSS_DATA=./data/axis python3 l
 | `content` | string | 事件内容 |
 | `sha` | string | `content` 的 sha256 前 12 位 |
 
-可选扩展字段：`event_id`、`tags`、`content_sha256`。
+可选扩展字段如实回传：`event_id`、`tags`、`content_sha256` 及其他非时间字段；`occurred_at`、`event_time` 等时间同义键不算扩展字段，仍按时间契约显式拒收。
 
 ## 安全承诺
 

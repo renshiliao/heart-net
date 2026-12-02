@@ -87,11 +87,31 @@ def xw_event_log(content=None, source=None, status=None, **extra):
     payload = {"content": content, "source": source, "status": status}
     payload.update(extra)
     hit = _find_time_field(payload)
+    if not hit:
+        alias_keys = {
+            "occurred_at", "event_at", "event_time", "event_timestamp",
+            "happened_at", "event_datetime",
+        }
+        pending = [(payload, "")]
+        while pending and not hit:
+            obj, path = pending.pop()
+            if isinstance(obj, dict):
+                for name, value in obj.items():
+                    child = f"{path}.{name}" if path else str(name)
+                    if str(name).lower() in alias_keys:
+                        hit = child
+                        break
+                    pending.append((value, child))
+            elif isinstance(obj, (list, tuple)):
+                pending.extend((value, f"{path}[{index}]")
+                               for index, value in enumerate(obj))
     if hit:
         return {"error": "time_field_rejected", "field": hit}
     ev = AXIS.ingest(content or "", source or "demo", status or "进行中")
-    return {"ts": ev["ts"], "time_source": "server", "source": ev["source"],
+    card = {"ts": ev["ts"], "time_source": "server", "source": ev["source"],
             "status": ev["status"], "content": ev["content"], "sha": ev["sha"]}
+    card.update(extra)
+    return card
 
 
 def xw_status():
