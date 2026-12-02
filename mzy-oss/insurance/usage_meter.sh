@@ -14,7 +14,7 @@
 #   {"ts":"2026-11-03T03:30:00+0800","tool":"chat","tokens_in":1200,"tokens_out":350}
 #
 # 原子边界（正式契约）：短行、单次 write、O_APPEND、Linux 本地文件系统，
-#   并用 flock 把单行追加串行化——两种机制齐上，防并发交错。
+#   并强制 flock 把单行追加串行化——缺 flock 即拒写，绝不静默降级。
 # 账目纪律：坏行不静默——sum 对每行做整行 schema 校验，坏账报
 #   「行号:错误类别」并拒绝出数（exit 3），绝不把坏账吞掉或当 0。
 # ============================================================
@@ -55,13 +55,15 @@ cmd_log() {
     # 防呆：父目录先建好；写失败必须显式失败，绝不假报成功
     mkdir -p "$(dirname "$USAGE_DATA")" 2>/dev/null
     [ -d "$(dirname "$USAGE_DATA")" ] || { echo "计量表：目录建不了 $(dirname "$USAGE_DATA")" >&2; exit 3; }
+    command -v flock >/dev/null 2>&1 || {
+        echo "计量表：缺 flock，拒绝无锁写入（没记上，不算数）" >&2
+        exit 3
+    }
     local ts
     ts="$(date "$TS_FMT")"
     # 显式三步判定（不靠复合重定向的返回码）：开锁文件→取 flock→写数据，任一失败 exit 3
     exec 9>>"$LOCKFILE" 2>/dev/null || { echo "计量表：锁文件开不了 $LOCKFILE（没记上，不算数）" >&2; exit 3; }
-    if command -v flock >/dev/null 2>&1; then
-        flock 9 || { echo "计量表：加锁失败（没记上，不算数）" >&2; exit 3; }
-    fi
+    flock 9 || { echo "计量表：加锁失败（没记上，不算数）" >&2; exit 3; }
     if ! printf '{"ts":"%s","tool":"%s","tokens_in":%s,"tokens_out":%s}\n' "$ts" "$tool" "$tin" "$tout" >> "$USAGE_DATA"; then
         echo "计量表：写入失败 $USAGE_DATA（没记上，不算数）" >&2; exit 3
     fi

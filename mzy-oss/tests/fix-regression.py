@@ -4,6 +4,7 @@
 import json
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -152,6 +153,31 @@ def test_b1_event_log_returns_extension_fields():
         metadata={"occurred_at": "2026-12-03T08:00:00+0800"})
     if rejected.get("error") != "time_field_rejected":
         raise AssertionError("caller time alias must be explicitly rejected")
+
+
+def test_b2_missing_flock_fails_loud_without_writing():
+    with tempfile.TemporaryDirectory() as root:
+        bin_dir = os.path.join(root, "bin")
+        os.makedirs(bin_dir)
+        for command in ("dirname", "mkdir", "date", "grep"):
+            source = shutil.which(command)
+            if not source:
+                raise AssertionError(f"test setup cannot find {command}")
+            os.symlink(source, os.path.join(bin_dir, command))
+        usage_data = os.path.join(root, "usage.jsonl")
+        env = os.environ.copy()
+        env["PATH"] = bin_dir
+        env["USAGE_DATA"] = usage_data
+        result = subprocess.run(
+            ["/bin/bash", os.path.join(ROOT, "insurance", "usage_meter.sh"),
+             "log", "--in", "1", "--out", "2", "--tool", "chat"],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if result.returncode != 3:
+            raise AssertionError("missing flock must fail loudly with exit 3")
+        if "缺 flock" not in result.stderr:
+            raise AssertionError("missing flock error must name the missing dependency")
+        if os.path.exists(usage_data):
+            raise AssertionError("missing flock must not write an unlocked usage row")
 
 
 def _run_selected():
