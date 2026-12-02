@@ -2,6 +2,7 @@
 """逐刺回归测试：只用标准库，所有数据都在临时目录内真跑。"""
 
 import os
+import json
 import sys
 import tempfile
 import traceback
@@ -29,6 +30,27 @@ def test_a1_export_uses_verified_snapshot():
         except RuntimeError:
             return
         raise AssertionError("export accepted unsealed bytes after an earlier successful verify")
+
+
+def test_a2_event_card_participates_in_archive_key():
+    from m5_archive import Archive
+
+    class FixedClock:
+        def now_iso(self):
+            return "2026-12-03T08:00:00+0800"
+
+    event_body = {"content": "same body", "sha": "same"}
+    with tempfile.TemporaryDirectory() as data_dir:
+        archive = Archive(data_dir, FixedClock())
+        first = archive.deposit(event_body, {"status": "进行中"})
+        second = archive.deposit(event_body, {"status": "已完成"})
+        entries = archive.all_entries()
+        if first == second or len(entries) != 2:
+            raise AssertionError("different event cards must remain distinct archive entries")
+        cards = {json.dumps(entry["event_card"], sort_keys=True, ensure_ascii=False)
+                 for _name, entry in entries}
+        if len(cards) != 2:
+            raise AssertionError("both event cards must remain readable after deposit")
 
 
 def _run_selected():

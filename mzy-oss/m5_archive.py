@@ -26,8 +26,9 @@ class Archive:
 
     def deposit(self, event_body: dict, event_card: dict) -> str:
         """收尾出口：事件本体＋事件卡入馆（长存）。返回落盘路径。"""
+        identity = {"event_body": event_body, "event_card": event_card}
         key = hashlib.sha256(
-            json.dumps(event_body, ensure_ascii=False, sort_keys=True).encode("utf-8")
+            json.dumps(identity, ensure_ascii=False, sort_keys=True).encode("utf-8")
         ).hexdigest()[:12]
         path = os.path.join(self.root, f"evt-{key}.json")
         entry = {"event_body": event_body, "event_card": event_card,
