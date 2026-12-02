@@ -10,7 +10,7 @@ set -eu
 TARGET="${1:-./installed}"
 PKG_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
-echo "== 子树 安装 =="
+echo "== mzy-oss 安装 =="
 echo "包目录: $PKG_DIR"
 echo "目标目录: $TARGET"
 
