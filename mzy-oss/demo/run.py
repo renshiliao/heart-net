@@ -96,7 +96,7 @@ def xw_event_log(content=None, source=None, status=None, **extra):
 
 def xw_status():
     """运行状态：事件条数/卡数/完整性校验/运行时长；不出权威时间。"""
-    total, _ = export_events(DATA, 1)
+    total, _ = export_events(DATA, 1, key=AXIS.store.key)
     return {"events": total, "cards": len(_load_cards()),
             "integrity_ok": AXIS.verify_integrity(),
             "runtime_sec": round(time.monotonic() - T0, 1)}

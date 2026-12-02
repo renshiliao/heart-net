@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""逐刺回归测试：只用标准库，所有数据都在临时目录内真跑。"""
+
+import os
+import sys
+import tempfile
+import traceback
+
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+
+def test_a1_export_uses_verified_snapshot():
+    from m2_axis import AxisStore, export_events
+
+    key = b"regression-a1-key"
+    with tempfile.TemporaryDirectory() as data_dir:
+        store = AxisStore(data_dir, key=key)
+        store.append_event({"ts": "2026-12-03T08:00:00+0800", "content": "original"})
+        if not store.verify_seal():
+            raise AssertionError("setup seal must verify")
+
+        with open(os.path.join(data_dir, "events.jsonl"), "w", encoding="utf-8") as handle:
+            handle.write('{"ts":"2026-12-03T08:00:01+0800","content":"tampered"}\n')
+
+        try:
+            export_events(data_dir, n=10, key=key)
+        except RuntimeError:
+            return
+        raise AssertionError("export accepted unsealed bytes after an earlier successful verify")
+
+
+def _run_selected():
+    selectors = [item.lower() for item in sys.argv[1:]]
+    tests = [(name, obj) for name, obj in sorted(globals().items())
+             if name.startswith("test_") and callable(obj)
+             and (not selectors or any(item in name.lower() for item in selectors))]
+    failures = 0
+    for name, test in tests:
+        print(f"RUN {name}")
+        try:
+            test()
+        except Exception:
+            failures += 1
+            print(f"FAIL {name}")
+            traceback.print_exc()
+        else:
+            print(f"PASS {name}")
+    print(f"RESULT {'FAIL' if failures else 'PASS'} tests={len(tests)} failures={failures}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_run_selected())

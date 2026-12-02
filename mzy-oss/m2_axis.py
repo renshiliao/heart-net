@@ -70,6 +70,85 @@ def _key_id(key: bytes) -> str:
     return hmac.new(key, b"key-id", hashlib.sha256).hexdigest()[:8]
 
 
+class IntegrityError(RuntimeError):
+    """读取到的快照与完整性封条不匹配。"""
+
+
+def _sealed_files(data_dir: str):
+    """封条覆盖面的唯一遍历源（封条与快照共用，覆盖面扩展只改这一处）：
+    (heads, entries)——heads=[(事件账/代谢账名, 字节)]；
+    entries=[(active|archive 全层递归相对路径, 字节或 None（目录形）)]。"""
+    heads = []
+    for name in ("events.jsonl", "metabolism.jsonl"):
+        path = os.path.join(data_dir, name)
+        if os.path.exists(path):
+            with open(path, "rb") as handle:
+                heads.append((name, handle.read()))
+    entries = []
+    for root in ("active", "archive"):
+        for dirpath, dirnames, filenames in os.walk(os.path.join(data_dir, root)):
+            dirnames.sort()
+            for dn in dirnames:
+                p = os.path.join(dirpath, dn)
+                entries.append((os.path.relpath(p, data_dir).replace(os.sep, "/") + "/", None))
+            for fn in sorted(filenames):
+                p = os.path.join(dirpath, fn)
+                with open(p, "rb") as handle:
+                    entries.append((os.path.relpath(p, data_dir).replace(os.sep, "/"), handle.read()))
+    return heads, entries
+
+
+def _payload_hash_of(heads, entries) -> str:
+    """与 AxisStore._payload_hash 逐字节同构（在内存字节上算，供快照验封）。"""
+    h = hashlib.sha256()
+    for name, data in heads:
+        h.update(name.encode("utf-8") + b"\0")
+        h.update(data)
+        h.update(b"\0")
+    for rel, data in sorted(entries):
+        h.update(rel.encode("utf-8") + b"\0")
+        if data is not None:
+            h.update(data)
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+class AxisSnapshot:
+    """已验封的只读快照（HN3 TOCTOU 修）：一次读入并对读入字节验封，
+    导出只消费快照内字节，不再回盘解析。封条形/轮换留验与 verify_seal 同制。"""
+
+    def __init__(self, heads, entries):
+        self.heads = heads
+        self.entries = entries
+
+    @classmethod
+    def capture(cls, data_dir, key=None):
+        key = _resolve_key(key)
+        heads, entries = _sealed_files(data_dir)
+        digest_path = os.path.join(data_dir, "digest.hmac")
+        if not os.path.exists(digest_path):
+            raise IntegrityError("快照验封失败：缺完整性封条")
+        with open(digest_path, encoding="utf-8") as handle:
+            saved = handle.read().strip()
+        if not saved or ":" not in saved:
+            raise IntegrityError("快照验封失败：封条为空或旧形（无钥标识）——须持钥重封升级")
+        kid, _, digest = saved.partition(":")
+        payload = _payload_hash_of(heads, entries)
+        for k in [key] + _previous_keys():
+            if hmac.compare_digest(kid, _key_id(k)) and hmac.compare_digest(digest, _digest(payload, k)):
+                return cls(heads, entries)
+        raise IntegrityError("快照验封失败：读取字节与完整性封条不匹配")
+
+    @property
+    def files(self) -> dict:
+        """兼容口：拼回 {相对路径: 字节}（目录形不计）。"""
+        out = dict(self.heads)
+        for rel, data in self.entries:
+            if data is not None:
+                out[rel] = data
+        return out
+
+
 class AxisStore:
     """
     轴数据仓（正本）。只追加不乱改：
@@ -175,6 +254,10 @@ class AxisStore:
                 return hmac.compare_digest(digest, _digest(payload, key))
         return False
 
+    def snapshot(self):
+        """可插拔快照口：一次读入并对读入字节验封。"""
+        return AxisSnapshot.capture(self.data_dir, key=self.key)
+
 
 class InternalAxis:
     """
@@ -277,16 +360,14 @@ class InternalAxis:
 
 
 # ---------- 查询/导出入口（只读；新会话开机自读走这里，不许绕程序直改轴文件） ----------
-def export_events(data_dir, n=10):
-    """只读导出轴账 events.jsonl 最新 n 条（时间顺序原样），返回 (总条数, 记录列表)。"""
-    path = os.path.join(data_dir, "events.jsonl")
+def export_events(data_dir, n=10, key=None):
+    """只读导出同一已验封快照内最新 n 条，返回 (总条数, 记录列表)。"""
+    snapshot = AxisSnapshot.capture(data_dir, key=key)
     recs = []
-    if os.path.exists(path):
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line:
-                    recs.append(json.loads(line))
+    for line in snapshot.files.get("events.jsonl", b"").decode("utf-8").splitlines():
+        line = line.strip()
+        if line:
+            recs.append(json.loads(line))
     return len(recs), recs[-n:]
 
 
