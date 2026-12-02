@@ -101,7 +101,9 @@ def _sealed_files(data_dir: str):
 
 
 def _payload_hash_of(heads, entries) -> str:
-    """与 AxisStore._payload_hash 逐字节同构（在内存字节上算，供快照验封）。"""
+    """唯一哈希算法源（单点演化）：封条（_reseal/verify_seal）与快照（AxisSnapshot.capture）共用，
+    在内存字节上算；覆盖面扩展只改 _sealed_files/_payload_hash_of 一处。
+    AxisStore._payload_hash 保留作兼容入口，只做转发、不再自持遍历。"""
     h = hashlib.sha256()
     for name, data in heads:
         h.update(name.encode("utf-8") + b"\0")
@@ -295,30 +297,10 @@ class AxisStore:
     # 改内容、删件、添件、换名、挪层都会让封条失配（2026-12-02 修件三批·HN2 递归盲区修复）。
     # 不入封条：digest.hmac（封条本体）、seal-log.jsonl（重封见证账，只追加、防篡改上限见 README）。
     def _payload_hash(self) -> str:
-        h = hashlib.sha256()
-        for path in (self.events_path, self.meta_path):
-            if os.path.exists(path):
-                h.update(os.path.basename(path).encode("utf-8") + b"\0")
-                with open(path, "rb") as f:
-                    h.update(f.read())
-                h.update(b"\0")
-        entries = []
-        for root in (self.active_dir, self.archive_dir):
-            for dirpath, dirnames, filenames in os.walk(root):
-                dirnames.sort()
-                for dn in dirnames:
-                    p = os.path.join(dirpath, dn)
-                    entries.append((os.path.relpath(p, self.data_dir).replace(os.sep, "/") + "/", None))
-                for fn in sorted(filenames):
-                    p = os.path.join(dirpath, fn)
-                    entries.append((os.path.relpath(p, self.data_dir).replace(os.sep, "/"), p))
-        for rel, p in sorted(entries):
-            h.update(rel.encode("utf-8") + b"\0")
-            if p is not None:
-                with open(p, "rb") as f:
-                    h.update(f.read())
-            h.update(b"\0")
-        return h.hexdigest()
+        # 兼容入口（单点演化收口 2026-12-03）：遍历/哈希口径唯一源=_sealed_files/_payload_hash_of，
+        # 封条与快照共用；本方法只做转发，不再自持第二份遍历（覆盖面扩展只改唯一源一处）。
+        heads, entries = _sealed_files(self.data_dir)
+        return _payload_hash_of(heads, entries)
 
     def _reseal(self, reason: str = "write"):
         digest = _digest(self._payload_hash(), self.key)
