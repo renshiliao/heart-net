@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """逐刺回归测试：只用标准库，所有数据都在临时目录内真跑。"""
 
-import os
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import traceback
@@ -93,6 +94,25 @@ def test_a3_ingest_transaction_and_torn_state_report():
                 raise AssertionError("startup must self-report the torn state explicitly")
         else:
             raise AssertionError("startup silently accepted a torn transaction")
+
+
+def test_a4_install_manifest_and_postinstall_check():
+    with tempfile.TemporaryDirectory() as root:
+        target = os.path.join(root, "installed")
+        result = subprocess.run(
+            ["/bin/sh", os.path.join(ROOT, "install.sh"), target],
+            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if result.returncode != 0:
+            raise AssertionError(f"clean install failed: {result.stderr}")
+        required = [
+            "NOTICE",
+            "insurance/usage_meter.sh",
+            "insurance/README.md",
+        ]
+        missing = [name for name in required
+                   if not os.path.exists(os.path.join(target, name))]
+        if missing:
+            raise AssertionError(f"installed package is missing required files: {missing}")
 
 
 def _run_selected():

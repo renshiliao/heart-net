@@ -10,7 +10,7 @@ set -eu
 TARGET="${1:-./installed}"
 PKG_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
-echo "== mzy-oss 安装 =="
+echo "== 子树 安装 =="
 echo "包目录: $PKG_DIR"
 echo "目标目录: $TARGET"
 
@@ -21,22 +21,35 @@ command -v python3 >/dev/null 2>&1 || {
 
 # 1) 复制包内文件到目标目录
 mkdir -p "$TARGET"
-for f in m1_clock.py m2_axis.py m5_archive.py live.py external_pipe.py LICENSE README.md; do
+for f in m1_clock.py m2_axis.py m5_archive.py live.py external_pipe.py LICENSE NOTICE README.md; do
     cp "$PKG_DIR/$f" "$TARGET/$f"
 done
 cp -R "$PKG_DIR/samples" "$TARGET/samples"
 cp -R "$PKG_DIR/demo" "$TARGET/demo"
+cp -R "$PKG_DIR/insurance" "$TARGET/insurance"
 echo "已复制包内文件到 $TARGET"
 
-# 2) 建空数据骨架 data/axis/{active,archive}/
+# 2) 装后自检：宣称默认安装的件缺一即非零退出
+missing=""
+for f in NOTICE insurance/usage_meter.sh insurance/README.md; do
+    [ -f "$TARGET/$f" ] || missing="$missing $f"
+done
+[ -d "$TARGET/insurance" ] || missing="$missing insurance/"
+if [ -n "$missing" ]; then
+    echo "安装自检失败，缺件:$missing" >&2
+    exit 4
+fi
+echo "安装自检: NOTICE 与 insurance/ 整包齐套"
+
+# 3) 建空数据骨架 data/axis/{active,archive}/
 mkdir -p "$TARGET/data/axis/active" "$TARGET/data/axis/archive"
 echo "已建数据骨架 $TARGET/data/axis/{active,archive}/"
 
-# 3) 跑一次 python3 -m compileall 自检
+# 4) 跑一次 python3 -m compileall 自检
 python3 -m compileall -q "$TARGET"
 echo "语法自检: python3 -m compileall 通过"
 
-# 4) 下一步提示
+# 5) 下一步提示
 echo ""
 echo "== 下一步 =="
 echo "1. 跑最小实例:  cd $TARGET && python3 demo/run.py"
