@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import json
 import os
+import tempfile
 import threading
 from datetime import datetime
 
@@ -32,6 +33,7 @@ HMAC_KEY_ENV = "XW_AXIS_HMAC_KEY"
 HMAC_KEY_PREV_ENV = "XW_AXIS_HMAC_KEY_PREVIOUS"  # 轮换：旧钥逗号分隔列此，旧世代封条留验（吊销=移出）
 EXAMPLE_KEY = b"CHANGE-ME-example-key"  # 占位形，命中即拒（不作信任根）
 MIN_KEY_LEN = 16  # 密钥强度下限（生命周期五环·生成环）
+TRANSACTION_NAME = "axis-transaction.json"
 
 
 def _resolve_key(key) -> bytes:
@@ -158,6 +160,8 @@ class AxisStore:
     - archive/       档案库（长存正本，不参与遗忘）
     - digest.hmac    完整性封条（外部绕程序直改/删除/新增轴文件 → 校验失败即暴露；
                      缺封条=不可信；密钥只走部署方注入，占位示例键拒收）
+
+    事务锁只保证本进程内串行；崩溃一致性由临时件原子替换、事务意图件和启动撕裂态自报兜底。
     """
 
     def __init__(self, data_dir, key=None):
@@ -170,22 +174,111 @@ class AxisStore:
         self.meta_path = os.path.join(data_dir, "metabolism.jsonl")
         self.digest_path = os.path.join(data_dir, "digest.hmac")
         self.seal_log_path = os.path.join(data_dir, "seal-log.jsonl")  # 重封见证账（只追加，不入封条）
+        self.transaction_path = os.path.join(data_dir, TRANSACTION_NAME)
         os.makedirs(self.active_dir, exist_ok=True)
         os.makedirs(self.archive_dir, exist_ok=True)
         self._lock = threading.RLock()
+        self._detect_torn_state()
+
+    @staticmethod
+    def _atomic_write(path, payload: bytes):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(
+            dir=os.path.dirname(path), prefix=f".{os.path.basename(path)}.")
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_path, path)
+        finally:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+
+    @staticmethod
+    def _read_bytes(path) -> bytes:
+        if not os.path.exists(path):
+            return b""
+        with open(path, "rb") as handle:
+            return handle.read()
+
+    def _detect_torn_state(self):
+        if not os.path.exists(self.transaction_path):
+            return
+        try:
+            with open(self.transaction_path, encoding="utf-8") as handle:
+                detail = json.load(handle)
+        except Exception:
+            detail = {"operation": "unknown"}
+        raise RuntimeError(
+            "启动撕裂态自报：检测到未收尾事务"
+            f"（operation={detail.get('operation', 'unknown')}），拒启动并保留现场")
+
+    def _commit_changes(self, changes: dict, operation: str):
+        """多件写入：临时件齐套→意图件→逐件原子替换→重封→收尾。"""
+        with self._lock:
+            self._detect_torn_state()
+            staging_dir = os.path.join(self.data_dir, ".axis-txn-staging")
+            os.makedirs(staging_dir, exist_ok=True)
+            staged = []
+            marker_written = False
+            try:
+                for path, payload in changes.items():
+                    if payload is None:
+                        continue
+                    fd, tmp_path = tempfile.mkstemp(dir=staging_dir)
+                    with os.fdopen(fd, "wb") as handle:
+                        handle.write(payload)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    staged.append((tmp_path, path))
+                journal = {
+                    "operation": operation,
+                    "paths": sorted(os.path.relpath(path, self.data_dir).replace(os.sep, "/")
+                                    for path in changes),
+                }
+                self._atomic_write(
+                    self.transaction_path,
+                    json.dumps(journal, ensure_ascii=False).encode("utf-8"))
+                marker_written = True
+                for tmp_path, path in staged:
+                    os.replace(tmp_path, path)
+                for path, payload in changes.items():
+                    if payload is None and os.path.exists(path):
+                        os.remove(path)
+                self._reseal()
+                os.remove(self.transaction_path)
+                marker_written = False
+            finally:
+                for tmp_path, _path in staged:
+                    if os.path.exists(tmp_path):
+                        os.remove(tmp_path)
+                if not marker_written and os.path.exists(self.transaction_path):
+                    os.remove(self.transaction_path)
+                try:
+                    os.rmdir(staging_dir)
+                except OSError:
+                    pass
 
     # ---- 追加写（时间戳由心跳时钟给，禁手打——接口层拒收外部时间字段） ----
     def append_event(self, record: dict):
-        with self._lock:
-            with open(self.events_path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
-            self._reseal()
+        line = json.dumps(record, ensure_ascii=False).encode("utf-8") + b"\n"
+        self._commit_changes(
+            {self.events_path: self._read_bytes(self.events_path) + line},
+            "append_event")
 
     def append_metabolism(self, record: dict):
-        with self._lock:
-            with open(self.meta_path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
-            self._reseal()
+        line = json.dumps(record, ensure_ascii=False).encode("utf-8") + b"\n"
+        self._commit_changes(
+            {self.meta_path: self._read_bytes(self.meta_path) + line},
+            "append_metabolism")
+
+    def commit_ingest(self, record: dict, active_name: str, active_payload: bytes):
+        line = json.dumps(record, ensure_ascii=False).encode("utf-8") + b"\n"
+        self._commit_changes({
+            self.events_path: self._read_bytes(self.events_path) + line,
+            os.path.join(self.active_dir, active_name): active_payload,
+        }, "ingest")
 
     def active_files(self):
         return sorted(os.listdir(self.active_dir))
@@ -281,19 +374,15 @@ class InternalAxis:
 
     # ---------- 入轴 ----------
     def ingest(self, content: str, source: str = "internal", status: str = "进行中"):
-        """事件入轴：时间戳由心跳时钟给（禁手打），先落活跃区再记事件账。"""
+        """事件入轴：事件账与活跃件临时件齐套后原子替换，再统一封条。"""
         ts = self.clock.now_iso()
         ev = {"ts": ts, "source": source, "status": status,
               "content": content, "sha": hashlib.sha256(content.encode()).hexdigest()[:12]}
-        self.store.append_event(ev)
-        # 活跃区暂存临时件（活物律：事件涌入 → 活跃区变大）
-        fn = os.path.join(self.store.active_dir,
-                          f"tmp-{self.clock.now().strftime('%Y%m%d%H%M%S%f')}.json")
-        with open(fn, "w", encoding="utf-8") as f:
-            json.dump(ev, f, ensure_ascii=False)
+        active_name = f"tmp-{self.clock.now().strftime('%Y%m%d%H%M%S%f')}.json"
+        active_payload = json.dumps(ev, ensure_ascii=False).encode("utf-8")
+        self.store.commit_ingest(ev, active_name, active_payload)
         if status != "已完成":
             self._events_open += 1
-        self.store._reseal()
         return ev
 
     def finish_event(self, content_sha: str):
@@ -307,6 +396,7 @@ class InternalAxis:
         """心跳到点：沉淀 + 遗忘 + 归档。返回本次代谢摘要。"""
         summary = {"ts": ev.fired_at, "job": ev.job,
                    "sedimented": [], "forgotten": [], "archived": []}
+        changes = {}
 
         for fn in self.store.active_files():
             path = os.path.join(self.store.active_dir, fn)
@@ -321,7 +411,7 @@ class InternalAxis:
             age_ok = self._age_seconds(rec) > self.FORGET_RULES["ttl_seconds"]
             is_noise = any(w in content for w in self.FORGET_RULES["noise_words"])
             if is_noise or age_ok:
-                os.remove(path)
+                changes[path] = None
                 summary["forgotten"].append(
                     {"file": fn, "reason": "垃圾话命中" if is_noise else "超期噪音",
                      "content_sha": rec.get("sha"), "age": self._age_seconds(rec)})
@@ -331,17 +421,22 @@ class InternalAxis:
             if content.strip():
                 card = os.path.join(self.store.archive_dir,
                                     f"card-{rec.get('sha', 'x')}.json")
-                with open(card, "w", encoding="utf-8") as f:
-                    json.dump({"sedimented_from": fn, "content": content,
+                card_record = {"sedimented_from": fn, "content": content,
                                "ts": rec.get("ts"),
-                               "sedimented_at": ev.fired_at}, f, ensure_ascii=False)
-                os.remove(path)  # 归卡后临时件腾出（活跃区缩小）
+                               "sedimented_at": ev.fired_at}
+                changes[card] = json.dumps(
+                    card_record, ensure_ascii=False).encode("utf-8")
+                changes[path] = None
                 summary["sedimented"].append({"file": fn, "card": os.path.basename(card)})
 
         # 归档：完事事件走 metabolism 账移入档案库（长存，不参与遗忘）
-        self.store.append_metabolism(
-            {"ts": ev.fired_at, "op": "metabolism", **{k: summary[k] for k in
-             ("sedimented", "forgotten")}})
+        metabolism = {
+            "ts": ev.fired_at, "op": "metabolism", **{k: summary[k] for k in
+             ("sedimented", "forgotten")}}
+        line = json.dumps(metabolism, ensure_ascii=False).encode("utf-8") + b"\n"
+        changes[self.store.meta_path] = (
+            self.store._read_bytes(self.store.meta_path) + line)
+        self.store._commit_changes(changes, "metabolism")
         summary["active_bytes_after"] = self.store.active_bytes()
         summary["active_files_after"] = len(self.store.active_files())
         return summary

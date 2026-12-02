@@ -53,6 +53,48 @@ def test_a2_event_card_participates_in_archive_key():
             raise AssertionError("both event cards must remain readable after deposit")
 
 
+def test_a3_ingest_transaction_and_torn_state_report():
+    from m2_axis import AxisStore, InternalAxis
+
+    class FixedClock:
+        def now(self):
+            import datetime
+            return datetime.datetime(2026, 12, 3, 8, 0, 0)
+
+        def now_iso(self):
+            return "2026-12-03T08:00:00+0800"
+
+    key = b"regression-a3-key"
+    with tempfile.TemporaryDirectory() as root:
+        data_dir = os.path.join(root, "axis")
+        os.makedirs(data_dir)
+        store = AxisStore(data_dir, key=key)
+        original_reseal = AxisStore._reseal
+
+        def forced_crash(_self):
+            raise OSError("forced crash before seal")
+
+        AxisStore._reseal = forced_crash
+        try:
+            InternalAxis(data_dir, FixedClock(), key=key).ingest("crash sample")
+        except OSError:
+            pass
+        finally:
+            AxisStore._reseal = original_reseal
+
+        transaction_path = os.path.join(data_dir, "axis-transaction.json")
+        if not os.path.exists(transaction_path):
+            raise AssertionError("failed multi-file ingest must leave a torn-state marker")
+
+        try:
+            AxisStore(data_dir, key=key)
+        except RuntimeError as exc:
+            if "撕裂" not in str(exc):
+                raise AssertionError("startup must self-report the torn state explicitly")
+        else:
+            raise AssertionError("startup silently accepted a torn transaction")
+
+
 def _run_selected():
     selectors = [item.lower() for item in sys.argv[1:]]
     tests = [(name, obj) for name, obj in sorted(globals().items())
