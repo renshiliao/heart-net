@@ -3,3 +3,13 @@
 {"ts": "2026-11-03 11:07 (CST) 周二", "ev": "fire", "job": "demo-heartbeat", "kind": "timer", "delay": 0.01}
 {"ts": "2026-11-03 11:07 (CST) 周二", "ev": "fire", "job": "demo-heartbeat", "kind": "timer", "delay": 0.01}
 {"ts": "2026-11-03 11:07 (CST) 周二", "ev": "fire", "job": "demo-heartbeat", "kind": "timer", "delay": 0.01}
+{"ts": "2026-12-02 23:46 (CST) 周三", "ev": "register", "job": "demo-heartbeat", "trigger": {"type": "interval", "seconds": 1.0}, "max_instances": 1}
+{"ts": "2026-12-02 23:46 (CST) 周三", "ev": "sync_from_db", "replayed": ["demo-heartbeat"], "catchups": []}
+{"ts": "2026-12-02 23:46 (CST) 周三", "ev": "fire", "job": "demo-heartbeat", "kind": "timer", "delay": 0.04}
+{"ts": "2026-12-02 23:46 (CST) 周三", "ev": "fire", "job": "demo-heartbeat", "kind": "timer", "delay": 0.15}
+{"ts": "2026-12-02 23:46 (CST) 周三", "ev": "fire", "job": "demo-heartbeat", "kind": "timer", "delay": 0.15}
+{"ts": "2026-12-03 00:03 (CST) 周四", "ev": "register", "job": "demo-heartbeat", "trigger": {"type": "interval", "seconds": 1.0}, "max_instances": 1}
+{"ts": "2026-12-03 00:03 (CST) 周四", "ev": "sync_from_db", "replayed": ["demo-heartbeat"], "catchups": []}
+{"ts": "2026-12-03 00:03 (CST) 周四", "ev": "fire", "job": "demo-heartbeat", "kind": "timer", "delay": 0.0}
+{"ts": "2026-12-03 00:03 (CST) 周四", "ev": "fire", "job": "demo-heartbeat", "kind": "timer", "delay": 0.03}
+{"ts": "2026-12-03 00:03 (CST) 周四", "ev": "fire", "job": "demo-heartbeat", "kind": "timer", "delay": 0.02}

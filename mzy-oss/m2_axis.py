@@ -29,11 +29,13 @@ def _digest(payload: str, key: bytes) -> str:
 
 # ---- 信任根：HMAC 密钥只走部署方注入（环境变量），不落仓、无默认 ----
 HMAC_KEY_ENV = "XW_AXIS_HMAC_KEY"
+HMAC_KEY_PREV_ENV = "XW_AXIS_HMAC_KEY_PREVIOUS"  # 轮换：旧钥逗号分隔列此，旧世代封条留验（吊销=移出）
 EXAMPLE_KEY = b"CHANGE-ME-example-key"  # 占位形，命中即拒（不作信任根）
+MIN_KEY_LEN = 16  # 密钥强度下限（生命周期五环·生成环）
 
 
 def _resolve_key(key) -> bytes:
-    """密钥解析（fail loudly）：显式传入 > 环境变量注入；空键/占位示例键一律拒收。"""
+    """密钥解析（fail loudly）：显式传入 > 环境变量注入；空键/占位示例键/弱键一律拒收。"""
     if key is None:
         key = os.environ.get(HMAC_KEY_ENV)
     if key is None:
@@ -45,7 +47,27 @@ def _resolve_key(key) -> bytes:
     if not key or key == EXAMPLE_KEY:
         raise RuntimeError(
             "HMAC 密钥为空键或占位示例键，拒收——请注入真实部署密钥（占位键不作信任根）")
+    if len(key) < MIN_KEY_LEN:
+        raise RuntimeError(
+            f"HMAC 密钥强度不足（<{MIN_KEY_LEN} 字节），拒收——生成环：用足够熵的随机密钥"
+            "（如 `python3 -c \"import secrets;print(secrets.token_hex(32))\"`）")
     return key
+
+
+def _previous_keys() -> list:
+    """轮换环：已退役旧钥（逗号分隔），只用于旧世代封条留验；吊销=从环境变量移除。"""
+    raw = os.environ.get(HMAC_KEY_PREV_ENV, "")
+    out = []
+    for part in raw.split(","):
+        part = part.strip()
+        if part:
+            out.append(part.encode("utf-8"))
+    return out
+
+
+def _key_id(key: bytes) -> str:
+    """钥标识（世代号）：密钥的单向短指纹，可公开——用它认「哪把钥封的」，不可反推密钥。"""
+    return hmac.new(key, b"key-id", hashlib.sha256).hexdigest()[:8]
 
 
 class AxisStore:
@@ -68,6 +90,7 @@ class AxisStore:
         self.events_path = os.path.join(data_dir, "events.jsonl")
         self.meta_path = os.path.join(data_dir, "metabolism.jsonl")
         self.digest_path = os.path.join(data_dir, "digest.hmac")
+        self.seal_log_path = os.path.join(data_dir, "seal-log.jsonl")  # 重封见证账（只追加，不入封条）
         os.makedirs(self.active_dir, exist_ok=True)
         os.makedirs(self.archive_dir, exist_ok=True)
         self._lock = threading.RLock()
@@ -96,7 +119,9 @@ class AxisStore:
 
     # ---- 完整性封条（只追加 + sha 链的落地手段） ----
     # 封条覆盖面＝全部轴数据对象：events.jsonl + metabolism.jsonl + active/ + archive/
-    # （逐件按相对路径+内容哈希入账——改内容、删件、添件、换名都会让封条失配）。
+    # 全层递归逐件（含 archive/events/ 二层档案）按相对路径+内容哈希入账——
+    # 改内容、删件、添件、换名、挪层都会让封条失配（2026-12-02 修件三批·HN2 递归盲区修复）。
+    # 不入封条：digest.hmac（封条本体）、seal-log.jsonl（重封见证账，只追加、防篡改上限见 README）。
     def _payload_hash(self) -> str:
         h = hashlib.sha256()
         for path in (self.events_path, self.meta_path):
@@ -105,30 +130,50 @@ class AxisStore:
                 with open(path, "rb") as f:
                     h.update(f.read())
                 h.update(b"\0")
+        entries = []
         for root in (self.active_dir, self.archive_dir):
-            for fn in sorted(os.listdir(root)):
-                p = os.path.join(root, fn)
-                if os.path.isfile(p):
-                    rel = os.path.relpath(p, self.data_dir).replace(os.sep, "/")
-                    h.update(rel.encode("utf-8") + b"\0")
-                    with open(p, "rb") as f:
-                        h.update(f.read())
-                    h.update(b"\0")
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames.sort()
+                for dn in dirnames:
+                    p = os.path.join(dirpath, dn)
+                    entries.append((os.path.relpath(p, self.data_dir).replace(os.sep, "/") + "/", None))
+                for fn in sorted(filenames):
+                    p = os.path.join(dirpath, fn)
+                    entries.append((os.path.relpath(p, self.data_dir).replace(os.sep, "/"), p))
+        for rel, p in sorted(entries):
+            h.update(rel.encode("utf-8") + b"\0")
+            if p is not None:
+                with open(p, "rb") as f:
+                    h.update(f.read())
+            h.update(b"\0")
         return h.hexdigest()
 
-    def _reseal(self):
+    def _reseal(self, reason: str = "write"):
+        digest = _digest(self._payload_hash(), self.key)
         with open(self.digest_path, "w", encoding="utf-8") as f:
-            f.write(_digest(self._payload_hash(), self.key))
+            # 封条形：钥标识（世代号）+摘要——认得出哪把钥封的；换钥留验见 verify_seal
+            f.write(_key_id(self.key) + ":" + digest)
+        # 重封见证账（只追加、不入封条）：重封=持钥可改史的那一步，留痕才可追
+        with open(self.seal_log_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+                                "op": reason, "key_id": _key_id(self.key)},
+                               ensure_ascii=False) + "\n")
 
     def verify_seal(self) -> bool:
-        # 缺封条/空封条＝不可信（fail loudly，不再放行）
+        # 缺封条/空封条＝不可信（fail loudly，不再放行）；旧形（无钥标识）封条＝不可信，须持钥重封升级
         if not os.path.exists(self.digest_path):
             return False
         with open(self.digest_path, encoding="utf-8") as f:
             saved = f.read().strip()
-        if not saved:
+        if not saved or ":" not in saved:
             return False
-        return hmac.compare_digest(saved, _digest(self._payload_hash(), self.key))
+        kid, _, digest = saved.partition(":")
+        payload = self._payload_hash()
+        # 轮换环：先现钥后旧钥（旧钥列 XW_AXIS_HMAC_KEY_PREVIOUS 留验；移出即吊销）
+        for key in [self.key] + _previous_keys():
+            if hmac.compare_digest(kid, _key_id(key)):
+                return hmac.compare_digest(digest, _digest(payload, key))
+        return False
 
 
 class InternalAxis:
@@ -247,9 +292,10 @@ def export_events(data_dir, n=10):
 
 if __name__ == "__main__":
     import argparse
-    ap = argparse.ArgumentParser(prog="m2_axis.py", description="记忆时间轴·只读查询/导出")
-    ap.add_argument("cmd", choices=["export", "verify"],
-                    help="export=导出最新事件（只读）；verify=完整性封条校验（只读）")
+    ap = argparse.ArgumentParser(prog="m2_axis.py", description="记忆时间轴·只读查询/导出/封条")
+    ap.add_argument("cmd", choices=["export", "verify", "reseal"],
+                    help="export=导出最新事件（只读）；verify=完整性封条校验（只读）；"
+                         "reseal=持钥重封（恢复环：封条失效后的唯一出路，留痕见证账）")
     ap.add_argument("--n", type=int, default=10, help="export 时输出最新 N 条（默认 10）")
     ap.add_argument("--data", required=True,
                     help="轴数据目录（必填，无默认值）")
@@ -259,9 +305,16 @@ if __name__ == "__main__":
         print(f"# 轴账 {args.data}/events.jsonl 共 {total} 条，最新 {len(latest)} 条如下（只读导出）")
         for r in latest:
             print(json.dumps(r, ensure_ascii=False))
-    else:
+    elif args.cmd == "verify":
         k = ClockKernel(args.data)
         a = InternalAxis(args.data, k)
         ok = a.verify_integrity()
         print(f"完整性封条校验: {'通过' if ok else '失败（轴文件可能被绕程序直改）'}")
         raise SystemExit(0 if ok else 1)
+    else:  # reseal：持钥重封（会改封条＝可改史的那一步，见证账留痕；先 verify 报告旧态）
+        k = ClockKernel(args.data)
+        a = InternalAxis(args.data, k)
+        before = a.verify_integrity()
+        a.store._reseal(reason="cli-reseal")
+        print(f"重封完成：旧封条校验={'通过' if before else '失败/旧形'} → 新封条校验={a.verify_integrity()}"
+              f"（钥标识 { _key_id(a.store.key) }，已记入 seal-log.jsonl）")
