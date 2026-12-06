@@ -1,12 +1,20 @@
-# 此项目已迭代
+> [中文](README.zh-CN.md) | English
 
-此项目已迭代。迭代后名称：信卡库。
+**Shared terminology:** Xinka = trusted knowledge atom (the smallest unit of trustworthy knowledge); 信卡 = Xinka card; 时间器官 = time organ; 星轴 = star-axis; 意识体 = consciousness core.
 
-- 仓库：<https://github.com/renshiliao/xinka>
-- 官网：<https://xinka.ai>
+# This project has iterated
 
-## 仓门三面地图
+This project has iterated. Its new name is Xinka library (信卡库).
 
-- **产品代码（`mzy-oss/`）**：根下的开源代码目录，内有 `demo/`、`m1_clock.py`、`m2_axis.py`、`m5_archive.py`、`install.sh`、`insurance/`；提供本地运行骨架、演示、安装与保护件。
-- **发布台账**：`docs/releases/`；存放发布与复核类台账。
-- **案例**：`case/`；存放案例说明与既有明证材料。
+- Repository: <https://github.com/renshiliao/xinka>
+- Website: <https://xinka.ai>
+
+## Three-part repository map
+
+- **Product code (`mzy-oss/`)**: the open-source code directory at the repository root. It contains `demo/`, `m1_clock.py`, `m2_axis.py`, `m5_archive.py`, `install.sh`, and `insurance/`; these provide the local runtime skeleton, demonstrations, installation, and protection pieces.
+- **Release ledger**: `docs/releases/` stores release and review records.
+- **Cases**: `case/` stores case descriptions and existing evidence material.
+
+## License
+
+Apache License 2.0; see [LICENSE](LICENSE).
